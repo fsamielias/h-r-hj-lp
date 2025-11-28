@@ -107,9 +107,15 @@
         <div class="bg-slate-800 p-5 rounded-2xl shadow-lg space-y-4">
             
             <!-- Mic Select -->
-            <div id="micSelectContainer" class="opacity-50 pointer-events-none">
-                <label class="text-xs text-slate-400 block mb-1">Mikrofon</label>
+            <div id="deviceControls" class="opacity-50 pointer-events-none">
+                <label class="text-xs text-slate-400 block mb-1">Mikrofon (Input)</label>
                 <select id="micSelect"><option value="">Standard (Starta först)</option></select>
+                
+                <label class="text-xs text-slate-400 block mb-1 mt-3">Uppspelning (Output)</label>
+                <select id="outputSelect"><option value="">Standard (Systemstyrd)</option></select>
+                <p id="outputNote" class="text-[10px] text-amber-500/80 hidden mt-1">
+                    Din enhet tillåter inte byte av output här. Ändra i systeminställningarna (t.ex. AirPlay/Bluetooth-menyn).
+                </p>
             </div>
 
             <!-- Volume Control -->
@@ -156,7 +162,9 @@
         const gainSlider = document.getElementById('gainSlider');
         const gainValue = document.getElementById('gainValue');
         const micSelect = document.getElementById('micSelect');
-        const micSelectContainer = document.getElementById('micSelectContainer');
+        const outputSelect = document.getElementById('outputSelect');
+        const deviceControls = document.getElementById('deviceControls');
+        const outputNote = document.getElementById('outputNote');
         const volumeBar = document.getElementById('volumeBar');
         const errorMsg = document.getElementById('errorMsg');
         const canvas = document.getElementById('visualizerCanvas');
@@ -187,6 +195,25 @@
             }
         });
 
+        outputSelect.addEventListener('change', async () => {
+            if (audioContext && outputSelect.value) {
+                try {
+                    // Check if browser supports setSinkId
+                    if (typeof audioContext.setSinkId === 'function') {
+                        await audioContext.setSinkId(outputSelect.value);
+                        console.log('Output device set to ' + outputSelect.value);
+                    } else {
+                        console.warn('Browser does not support setSinkId');
+                        outputNote.classList.remove('hidden');
+                    }
+                } catch (err) {
+                    console.error('Error setting output:', err);
+                    errorMsg.innerText = "Kunde inte byta output: " + err.message;
+                    errorMsg.classList.remove('hidden');
+                }
+            }
+        });
+
         // --- Main Logic ---
 
         async function handleToggle() {
@@ -203,6 +230,7 @@
         async function startAudio(specificDeviceId) {
             errorMsg.classList.add('hidden');
             errorMsg.innerText = "";
+            outputNote.classList.add('hidden');
             
             try {
                 // 1. Setup Audio Context (Must be created on user gesture)
@@ -237,7 +265,7 @@
                 
                 // Permissions granted!
                 hasPermissions = true;
-                micSelectContainer.classList.remove('opacity-50', 'pointer-events-none');
+                deviceControls.classList.remove('opacity-50', 'pointer-events-none');
 
                 // 4. Setup Audio Graph
                 sourceNode = audioContext.createMediaStreamSource(mediaStream);
@@ -261,6 +289,11 @@
                 
                 // 6. List Devices (Now that we have permission)
                 await refreshDeviceList();
+
+                // 7. Try to apply selected output if one exists
+                if (outputSelect.value && typeof audioContext.setSinkId === 'function') {
+                    audioContext.setSinkId(outputSelect.value).catch(e => console.log(e));
+                }
 
             } catch (err) {
                 console.error(err);
@@ -347,28 +380,56 @@
         // --- Device Enumeration ---
         async function refreshDeviceList() {
             try {
+                // Must have permission first to see labels
                 const devices = await navigator.mediaDevices.enumerateDevices();
-                const inputs = devices.filter(d => d.kind === 'audioinput');
                 
-                // Save current selection
-                const currentVal = micSelect.value;
-                micSelect.innerHTML = ''; // Clear
+                // 1. Handle Inputs
+                const inputs = devices.filter(d => d.kind === 'audioinput');
+                const currentMic = micSelect.value;
+                micSelect.innerHTML = ''; 
 
                 if (inputs.length === 0) {
-                    micSelect.add(new Option('Inga mikrofoner hittades', ''));
-                    return;
+                    micSelect.add(new Option('Inga mikrofoner', ''));
+                } else {
+                    inputs.forEach((device, i) => {
+                        const label = device.label || `Mikrofon ${i+1}`;
+                        const opt = new Option(label, device.deviceId);
+                        micSelect.add(opt);
+                    });
+                }
+                if (currentMic && [...micSelect.options].some(o => o.value === currentMic)) {
+                    micSelect.value = currentMic;
                 }
 
-                inputs.forEach((device, i) => {
-                    const label = device.label || `Mikrofon ${i+1}`;
-                    const opt = new Option(label, device.deviceId);
-                    micSelect.add(opt);
-                });
+                // 2. Handle Outputs
+                const outputs = devices.filter(d => d.kind === 'audiooutput');
+                const currentOut = outputSelect.value;
+                outputSelect.innerHTML = '';
 
-                // Restore selection if possible
-                if (currentVal && [...micSelect.options].some(o => o.value === currentVal)) {
-                    micSelect.value = currentVal;
+                // If browser doesn't expose outputs (common on iOS/some Android)
+                if (outputs.length === 0) {
+                     outputSelect.add(new Option('Standard (Systemstyrd)', ''));
+                     // Check for setSinkId support to warn user
+                     const AudioContext = window.AudioContext || window.webkitAudioContext;
+                     // We create a temp context just to check prototype if main isn't ready, 
+                     // or just check main audioContext if it exists.
+                     // The safe check:
+                     if (audioContext && typeof audioContext.setSinkId !== 'function') {
+                         outputNote.classList.remove('hidden');
+                     }
+                } else {
+                    outputSelect.add(new Option('Standard', '')); // Default option
+                    outputs.forEach((device, i) => {
+                        const label = device.label || `Högtalare ${i+1}`;
+                        const opt = new Option(label, device.deviceId);
+                        outputSelect.add(opt);
+                    });
                 }
+                
+                if (currentOut && [...outputSelect.options].some(o => o.value === currentOut)) {
+                    outputSelect.value = currentOut;
+                }
+
             } catch (e) {
                 console.log("Kunde inte lista enheter", e);
             }
